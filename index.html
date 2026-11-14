@@ -217,6 +217,17 @@ footer{text-align:center;font-size:12px;color:var(--muted);padding:8px 0 0}
         <p class="hint" id="d2-hint"></p>
       </div>
     </div>
+    <div class="act">
+      <label class="doc" style="padding:0">
+        <input type="checkbox" id="p16">
+        <span class="name">Dodatkowo czynność z § 16 (niewymieniona w rozporządzeniu)</span>
+        <span class="amt" id="p16-amt"></span>
+      </label>
+      <div class="qty" id="p16-opts" hidden>
+        <div><label for="p16-qty">Ilość</label><input id="p16-qty" type="number" inputmode="numeric" min="1" value="1"></div>
+        <div class="wide"><label for="p16-net">Kwota netto (za jedną)</label><input id="p16-net" type="text" inputmode="decimal" autocomplete="off"></div>
+      </div>
+    </div>
 
   </div>
 
@@ -401,7 +412,7 @@ footer{text-align:center;font-size:12px;color:var(--muted);padding:8px 0 0}
   <button class="btn danger" id="reset-all">Przywróć wszystkie ustawienia domyślne</button>
 </section>
 
-<footer>Projekt: notariusz Łukasz Kupis. Wersja 2.15</footer>
+<footer>Projekt: notariusz Łukasz Kupis. Wersja 2.16</footer>
 </main>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -431,7 +442,8 @@ const RATE_TABLES = [
     ]),
     cap: 25000, capGroupI: 15000,
     wypisTiers: [{ upTo: 10, price: 12 }, { upTo: 20, price: 10 }, { upTo: Infinity, price: 8 }],
-    wniosekKW: 300
+    wniosekKW: 300,
+    p16: 400
   }
 ];
 
@@ -479,7 +491,10 @@ function calculate(s, cfg) {
   const n2 = disc2 ? r2(s.d2) : max2;
   const b1 = r2(n1 * vat);
   const b2 = r2(n2 * vat);
-  const taksa = r2(b1 + b2);
+  const p16max = table.p16 || 0;
+  const n16 = s.p16 ? r2((s.p16net > 0 ? s.p16net : p16max) * Math.max(1, s.p16qty || 1)) : 0;
+  const b16 = r2(n16 * vat);
+  const taksa = r2(b1 + b2 + b16);
   const wypisy = r2(r2(wypisCost(s.pages, table) * s.copies) * vat);
   const pccBase = s.pcc ? r2((s.v1 + s.v2) * cfg.pccRate / 100) : 0;
   const pccMortgage = s.mortgage ? cfg.pccMortgage : 0;
@@ -489,7 +504,7 @@ function calculate(s, cfg) {
   const wniosek = r2(table.wniosekKW * vat);
   const reg = cfg.regFee;
   const total = r2(taksa + wypisy + pcc + court + wniosek + reg);
-  return { table, max1, max2, disc1, disc2, n1, n2, b1, b2, taksa, wypisy, pccBase, pccMortgage, pcc,
+  return { table, max1, max2, disc1, disc2, n1, n2, b1, b2, b16, p16max, taksa, wypisy, pccBase, pccMortgage, pcc,
            courtMortgage, court, wniosek, reg, total,
            capped: t1.capped || t2.capped, cap: s.groupI ? table.capGroupI : table.cap };
 }
@@ -766,16 +781,32 @@ function readTaksa() {
     pages: Math.ceil(parseNum($('pages').value)),
     court: parseNum($('court').value),
     d1: parseNum($('d1').value),
-    d2: parseNum($('d2').value)
+    d2: parseNum($('d2').value),
+    p16: $('p16').checked,
+    p16qty: Math.floor(parseNum($('p16-qty').value)) || 1,
+    p16net: parseNum($('p16-net').value)
   };
 }
 
 function buildTaksaMessage(s, r) {
   const map = {
     wartosc: fmt(s.v1) + (s.v2 > 0 ? ' + ' + fmt(s.v2) : ''),
-    taksa_linie: s.v2 > 0
-      ? `taksa notarialna (cz. 1${r.disc1 ? ', po rabacie' : ''}): ${fmt(r.b1)}\ntaksa notarialna (cz. 2${r.disc2 ? ', po rabacie' : ''}): ${fmt(r.b2)}\ntaksa razem: ${fmt(r.taksa)}`
-      : `taksa notarialna${r.disc1 ? ' (po rabacie)' : ''}: ${fmt(r.taksa)}`,
+    taksa_linie: (() => {
+      const L = [];
+      if (s.v2 > 0) {
+        L.push(`taksa notarialna (cz. 1${r.disc1 ? ', po rabacie' : ''}): ${fmt(r.b1)}`);
+        L.push(`taksa notarialna (cz. 2${r.disc2 ? ', po rabacie' : ''}): ${fmt(r.b2)}`);
+      } else if (s.v1 > 0 || !s.p16) {
+        L.push(`taksa notarialna${s.p16 ? ' (cz. 1' + (r.disc1 ? ', po rabacie' : '') + ')' : (r.disc1 ? ' (po rabacie)' : '')}: ${fmt(r.b1)}`);
+      }
+      if (s.p16) {
+        const q = s.p16qty > 1 ? ` ×${s.p16qty}` : '';
+        const d = s.p16net > 0 && s.p16net < r.p16max ? ', po rabacie' : '';
+        L.push(`taksa za czynność z § 16${q}${d}: ${fmt(r.b16)}`);
+      }
+      if (L.length > 1) L.push(`taksa razem: ${fmt(r.taksa)}`);
+      return L.join('\n');
+    })(),
     taksa: fmt(r.taksa),
     wypisy: fmt(r.wypisy),
     pcc_linia: s.mortgage
@@ -804,7 +835,11 @@ function updateTaksa() {
   $('o-sad').textContent = fmt(r.court);
   $('o-kw').textContent = fmt(r.wniosek);
   $('o-rej').textContent = fmt(r.reg);
+  $('p16-amt').textContent = fmt(r.p16max).replace(/,00(\s)zł/, '$1zł');
+  $('p16-net').placeholder = groupNum(r.p16max);
+  $('p16-opts').hidden = !s.p16;
   const notes = [];
+  if (s.p16 && s.p16net > r.p16max + 0.004) notes.push(`Kwota za czynność z § 16 przekracza stawkę maksymalną ${fmt(r.p16max)} netto.`);
   [[1, r.max1, r.disc1, s.d1, s.v1], [2, r.max2, r.disc2, s.d2, s.v2]].forEach(([i, max, disc, d, v]) => {
     $('d' + i).placeholder = v > 0 ? 'maks. ' + groupNum(max) : '';
     $('d' + i + '-hint').textContent = disc ? `Zamiast stawki maksymalnej ${fmt(max)} netto.` : '';
@@ -1357,8 +1392,9 @@ function init() {
   $('pages').value = settings.defPages;
   $('court').value = String(settings.defCourt).replace('.', ',');
   $('clear-other').addEventListener('click', () => { otherSel.clear(); renderOther(); updateOther(); });
-  ['v1', 'd1', 'v2', 'd2', 'court'].forEach(id => moneyField($(id)));
-  ['v1', 'm1', 'd1', 'v2', 'm2', 'd2', 'copies', 'pages', 'court'].forEach(id => $(id).addEventListener('input', updateTaksa));
+  ['v1', 'd1', 'v2', 'd2', 'court', 'p16-net'].forEach(id => moneyField($(id)));
+  ['v1', 'm1', 'd1', 'v2', 'm2', 'd2', 'copies', 'pages', 'court', 'p16-qty', 'p16-net'].forEach(id => $(id).addEventListener('input', updateTaksa));
+  $('p16').addEventListener('change', updateTaksa);
   Object.values(toggles).forEach(el => el.addEventListener('click', () => {
     el.setAttribute('aria-pressed', String(!isOn(el)));
     updateTaksa();
